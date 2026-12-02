@@ -70,6 +70,15 @@ Edit `config.local.json`:
 }
 ```
 
+### Choosing which cases to track
+
+- `receiptNumbers` — everything you might track.
+- `excludeReceiptNumbers` — receipts to skip right now without deleting them from the list.
+- `autoStopTracking` — when enabled, stops checking a case once its events/status text contain any of `matchTexts` (case-insensitive; defaults to "card was delivered" / "card was picked up"). If omitted, auto-stop is disabled. The monitor sends one Discord message when retiring a case. Retired cases are recorded as `stopTracking` in the case history file under `state/`; delete that key to resume.
+
+Adjust `matchTexts` to the exact wording USCIS shows for your cases.
+
+
 ### OTP Modes
 
 **SMS/iMessage** (recommended for macOS):

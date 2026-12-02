@@ -1581,6 +1581,50 @@ async function triggerNotification(receiptNumber, caseData, changes, config) {
   }
 }
 
+const DEFAULT_STOP_TRACKING_MATCH_TEXTS = ["card was delivered", "card was picked up"];
+
+function configuredReceiptNumbers(config) {
+  return config.receiptNumbers || (config.receiptNumber ? [config.receiptNumber] : []);
+}
+
+function normalizeReceipt(value) {
+  return String(value || "").trim().toUpperCase();
+}
+
+// Receipts to actually check: configured list minus manual excludes
+// (`excludeReceiptNumbers`) minus ones auto-retired in case history.
+function activeReceiptNumbers(config, history) {
+  const excluded = new Set((config.excludeReceiptNumbers || []).map(normalizeReceipt));
+  return configuredReceiptNumbers(config).filter((receipt) => {
+    if (excluded.has(normalizeReceipt(receipt))) return false;
+    if (history?.[receipt]?.stopTracking) return false;
+    return true;
+  });
+}
+
+// Returns the matched phrase if the case reached a terminal state (e.g. card
+// delivered) according to `autoStopTracking.matchTexts`, otherwise null.
+function findStopTrackingMatch(caseData, config) {
+  const rule = config.autoStopTracking;
+  if (!rule || rule.enabled === false) return null;
+  const phrases = (Array.isArray(rule.matchTexts) && rule.matchTexts.length
+    ? rule.matchTexts
+    : DEFAULT_STOP_TRACKING_MATCH_TEXTS
+  ).map((t) => String(t).toLowerCase());
+  const texts = [];
+  for (const evt of caseData?.data?.events || []) {
+    texts.push(evt?.actionCodeText, evt?.dispositionCodeText);
+  }
+  const statusData = caseData?.apiResponses?.caseStatus?.data;
+  if (statusData && typeof statusData === "object") {
+    for (const value of Object.values(statusData)) {
+      if (typeof value === "string") texts.push(value);
+    }
+  }
+  const haystack = texts.filter(Boolean).join("\n").toLowerCase();
+  return phrases.find((phrase) => haystack.includes(phrase)) || null;
+}
+
 async function checkAllCases(config, options = {}) {
   const notifyNoChange = options.notifyNoChange ?? true;
   const notifyErrors = options.notifyErrors ?? true;
@@ -1588,20 +1632,24 @@ async function checkAllCases(config, options = {}) {
   const startedAtDate = new Date();
   requireAuthState();
   
-  const receiptNumbers = config.receiptNumbers || (config.receiptNumber ? [config.receiptNumber] : []);
-  if (receiptNumbers.length === 0) {
+  if (configuredReceiptNumbers(config).length === 0) {
     throw new Error("No receiptNumbers found in config. Please add receiptNumbers array to config.local.json");
   }
-  
   let sessionExpired = false;
   let retryCount = 0;
   const maxRetries = autoReauth ? 1 : 0;
   
   while (retryCount <= maxRetries) {
     try {
+      const history = loadCaseHistory();
+      const receiptNumbers = activeReceiptNumbers(config, history);
+      if (receiptNumbers.length === 0) {
+        console.log("No active cases to track (all excluded or retired). Remove excludeReceiptNumbers or clear stopTracking in case history to resume.");
+        return { totalCases: 0, changedCases: 0, results: [] };
+      }
+
       console.log(`\n📋 Checking ${receiptNumbers.length} case(s)...\n`);
       
-      const history = loadCaseHistory();
       const results = [];
       
       for (const receiptNumber of receiptNumbers) {
@@ -1661,6 +1709,19 @@ async function checkAllCases(config, options = {}) {
               await triggerNotification(receiptNumber, caseData, changes, config);
             } else {
               console.log(`  ⚠️  Skipping notification: invalid case data`);
+            }
+          }
+
+          const stopMatch = findStopTrackingMatch(caseData, config);
+          if (stopMatch) {
+            history[receiptNumber].stopTracking = { at: new Date().toISOString(), reason: stopMatch };
+            saveCaseHistory(history);
+            console.log(`  🛑 Matched "${stopMatch}" — no longer tracking ${receiptNumber}`);
+            const webhookUrl = discordWebhookUrl(config);
+            if (webhookUrl) {
+              await notifyDiscord(webhookUrl, {
+                content: `🛑 ${receiptNumber}: matched "${stopMatch}" — no longer tracking this case.`,
+              }).catch((e) => console.error(`Discord notify failed: ${e.message}`));
             }
           }
           

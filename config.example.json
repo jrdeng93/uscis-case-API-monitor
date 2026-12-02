@@ -7,6 +7,11 @@
     "IOE0000000000",
     "IOE0000000001"
   ],
+  "excludeReceiptNumbers": [],
+  "autoStopTracking": {
+    "enabled": true,
+    "matchTexts": ["card was delivered", "card was picked up"]
+  },
   "loginUrl": "https://my.uscis.gov/oidc/login",
   "monitorUrl": "https://myaccount.uscis.gov/",
   "apiUrl": "https://my.uscis.gov/account/case-service/api/cases",
